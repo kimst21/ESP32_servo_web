@@ -1,0 +1,148 @@
+#include <WiFi.h>
+#include <ESP32Servo.h>
+
+WiFiClient client;
+WiFiServer server(80);
+Servo MyServo;
+
+static const int servoPin = 41;          // 서보 모터를 GPIO41에 연결
+
+const char* ssid = "----";          // SSID 입력
+const char* password = "----";     // Password 입력
+
+// ===== 전체 HTML 페이지 (최초 접속 때 한 번만 전송) =========================
+void html_page() {
+  client.println("HTTP/1.1 200 OK");
+  client.println("Content-type:text/html; charset=UTF-8");
+  client.println("Connection: close");
+  client.println();
+
+  client.println("<!DOCTYPE html><html lang=\"ko\"><head>");
+  client.println("<meta charset=\"UTF-8\">");                       // 한글 깨짐 방지
+  client.println("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">");
+  client.println("<link rel=\"icon\" href=\"data:,\">");
+  client.println("<title>Servo Motor Web</title>");
+  client.println("<style>");
+  client.println("*{box-sizing:border-box;margin:0;padding:0;}");
+  client.println("body{font-family:-apple-system,Segoe UI,Roboto,'Noto Sans KR',sans-serif;");
+  client.println("background:#eef2f6;color:#1d2530;min-height:100vh;display:flex;");
+  client.println("align-items:center;justify-content:center;padding:20px;}");
+  client.println(".card{background:#fff;border-radius:20px;box-shadow:0 10px 30px rgba(20,40,60,.08);");
+  client.println("padding:30px 28px;width:100%;max-width:420px;text-align:center;}");
+  client.println("h1{font-size:22px;font-weight:700;margin-bottom:4px;}");
+  client.println(".sub{color:#8a93a3;font-size:13px;margin-bottom:14px;}");
+  client.println(".gauge{width:100%;max-width:300px;margin:0 auto;}");
+  client.println(".val{font-size:46px;font-weight:700;color:#04AA6D;margin:2px 0;}");
+  client.println("input[type=range]{-webkit-appearance:none;width:100%;height:10px;border-radius:5px;");
+  client.println("background:#dfe4ea;outline:none;margin-top:16px;}");
+  client.println("input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:26px;height:26px;");
+  client.println("border-radius:50%;background:#04AA6D;cursor:pointer;box-shadow:0 2px 6px rgba(0,0,0,.2);}");
+  client.println("input[type=range]::-moz-range-thumb{width:26px;height:26px;border-radius:50%;");
+  client.println("background:#04AA6D;border:none;cursor:pointer;}");
+  client.println(".scale{display:flex;justify-content:space-between;color:#8a93a3;font-size:12px;margin-top:6px;}");
+  client.println(".foot{color:#b0b8c2;font-size:11px;margin-top:18px;}");
+  client.println("</style></head><body>");
+
+  client.println("<div class=\"card\">");
+  client.println("<h1>Servo Motor Web</h1>");
+  client.println("<div class=\"sub\">ESP32 servo control</div>");
+  client.println("<svg class=\"gauge\" viewBox=\"0 0 200 116\">");
+  client.println("<path d=\"M20,100 A80,80 0 0 1 180,100\" fill=\"none\" stroke=\"#e3e8ee\" stroke-width=\"12\" stroke-linecap=\"round\"/>");
+  client.println("<line id=\"needle\" x1=\"100\" y1=\"100\" x2=\"100\" y2=\"30\" stroke=\"#04AA6D\" stroke-width=\"5\" stroke-linecap=\"round\"/>");
+  client.println("<circle cx=\"100\" cy=\"100\" r=\"8\" fill=\"#04AA6D\"/>");
+  client.println("</svg>");
+  client.println("<div class=\"val\" id=\"val\">90&deg;</div>");
+  client.println("<input type=\"range\" min=\"0\" max=\"180\" value=\"90\" id=\"myRange\">");
+  client.println("<div class=\"scale\"><span>0&deg;</span><span>90&deg;</span><span>180&deg;</span></div>");
+  client.println("<div class=\"foot\">GPIO41 &middot; live</div>");
+  client.println("</div>");
+
+  client.println("<script>");
+  client.println("var slider=document.getElementById('myRange');");
+  client.println("var out=document.getElementById('val');");
+  client.println("var needle=document.getElementById('needle');");
+  client.println("var last=0;");
+  // 각도에 맞춰 숫자와 게이지 바늘을 함께 갱신
+  client.println("function setAngle(a){out.innerHTML=a+'&deg;';");
+  client.println("needle.setAttribute('transform','rotate('+(a-90)+' 100 100)');}");
+  client.println("function send(a){fetch('/@position$'+a+'*');}");
+  // 드래그 중: 80ms 간격 전송 / 손 뗄 때: 최종값 확정
+  client.println("slider.addEventListener('input',function(){var a=this.value;setAngle(a);");
+  client.println("var now=Date.now();if(now-last>80){last=now;send(a);}});");
+  client.println("slider.addEventListener('change',function(){send(this.value);});");
+  client.println("setAngle(slider.value);");
+  client.println("</script></body></html>");
+}
+
+// ===== 각도 요청 응답 (짧게 끝내서 다음 요청을 막지 않음) ====================
+void position_ok() {
+  client.println("HTTP/1.1 200 OK");
+  client.println("Content-type:text/plain");
+  client.println("Connection: close");
+  client.println();
+  client.print("ok");
+}
+
+void setup() {
+  Serial.begin(115200);                  // 보드 속도 115200
+
+  MyServo.setPeriodHertz(50);            // 표준 서보 주파수 50Hz
+  MyServo.attach(servoPin, 500, 2400);   // 펄스 폭 500~2400us 로 명시 (안정적 동작)
+  MyServo.write(90);                     // 시작 각도 90도
+
+  Serial.print("Connecting to ");
+  Serial.println(ssid);
+  WiFi.begin(ssid, password);
+  while (WiFi.status() != WL_CONNECTED) {   // WiFi 연결 대기
+    delay(100);
+    Serial.print(".");
+  }
+  Serial.println("\nWiFi connected.");
+  Serial.print("IP address: ");
+  Serial.println(WiFi.localIP());        // 직렬 창에 IP 출력
+  server.begin();                        // 서버 시작
+}
+
+void loop() {
+  client = server.available();
+  if (!client) return;
+
+  Serial.println("New Client Connected");
+  String reqLine = "";                   // 첫 GET 줄만 보관
+  String currentLine = "";               // 현재 읽는 줄
+  unsigned long t0 = millis();
+
+  while (client.connected() && millis() - t0 < 2000) {   // 2초 타임아웃 보호
+    if (!client.available()) continue;
+    char c = client.read();              // 입력 데이터 읽기
+    if (c == '\n') {                      // 줄 끝
+      if (currentLine.length() == 0) {   // 빈 줄 = 헤더 끝 → 응답
+        int idx = reqLine.indexOf("/@position$");
+        if (idx >= 0) {                  // 각도 요청이면
+          int s = reqLine.indexOf('$');
+          int e = reqLine.indexOf('*');
+          if (s >= 0 && e > s) {
+            int angle = reqLine.substring(s + 1, e).toInt();
+            angle = constrain(angle, 0, 180);   // 0~180 범위로 제한
+            MyServo.write(angle);        // 서보 이동
+            Serial.print("Servo Motor Position = ");
+            Serial.println(angle);
+          }
+          position_ok();                 // 짧은 응답 → 즉시 종료
+        } else {
+          html_page();                   // 그 외에는 전체 페이지 전송
+        }
+        break;                           // while 루프 탈출
+      } else {
+        if (reqLine.length() == 0 && currentLine.startsWith("GET "))
+          reqLine = currentLine;         // 첫 GET 줄 저장
+        currentLine = "";
+      }
+    } else if (c != '\r') {
+      currentLine += c;                  // 한 글자씩 누적
+    }
+  }
+
+  client.stop();                         // 연결 닫기
+  Serial.println("Client disconnected.");
+}
